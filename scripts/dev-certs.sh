@@ -9,7 +9,7 @@ cd "$dir"
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 7 -subj /CN=raftify-dev \
     -keyout ca.key -out ca.pem 2>/dev/null
 for id in core "$@"; do
-    [[ "$id" =~ ^[a-z][a-z0-9-]*$ ]]
+    [[ "$id" =~ ^[a-z][a-z0-9-]*$ ]] || exit 1
     mkdir "$id"
     cp ca.pem "$id/"
     openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$id" \

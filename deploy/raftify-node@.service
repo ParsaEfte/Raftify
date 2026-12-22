@@ -1,0 +1,23 @@
+[Unit]
+Description=Raftify voter %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=raftify-%i
+EnvironmentFile=/etc/raftify/%i/service.env
+Environment=NODE_ID=%i DATA_DIR=/var/lib/raftify-%i TLS_DIR=/etc/raftify/%i/tls
+StateDirectory=raftify-%i
+StateDirectoryMode=0700
+ExecStart=/usr/bin/java -Xmx512m -jar /opt/raftify/current/node.jar
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
