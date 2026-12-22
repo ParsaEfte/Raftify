@@ -63,7 +63,12 @@ func run() error {
 	}
 	server := &http.Server{Addr: os.Getenv("HTTP_ADDR"), Handler: a.routes(), ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	var workers sync.WaitGroup
-	workers.Add(1)
+	mailer, e := mailConfig(dev)
+	if e != nil {
+		return e
+	}
+	workers.Add(2)
+	go func() { defer workers.Done(); a.deliver(ctx, mailer) }()
 	go func() { defer workers.Done(); a.reconcile(ctx) }()
 	done := make(chan error, 1)
 	go func() {
