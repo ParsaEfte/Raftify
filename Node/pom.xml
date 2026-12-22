@@ -23,6 +23,11 @@
 
 
     <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- gRPC Core -->
         <dependency>
             <groupId>io.grpc</groupId>
@@ -53,25 +58,6 @@
             <artifactId>spring-boot-starter</artifactId>
         </dependency>
 
-        <!-- Jakarta Annotations (for @PostConstruct, @Generated) -->
-        <dependency>
-            <groupId>jakarta.annotation</groupId>
-            <artifactId>jakarta.annotation-api</artifactId>
-            <version>2.1.1</version>
-        </dependency>
-
-        <dependency>
-            <groupId>mysql</groupId>
-            <artifactId>mysql-connector-java</artifactId>
-            <version>8.0.33</version>
-        </dependency>
-
-        <dependency>
-            <groupId>com.sun.mail</groupId>
-            <artifactId>javax.mail</artifactId>
-            <version>1.6.2</version>
-        </dependency>
-
     </dependencies>
 
     <build>
@@ -95,12 +81,11 @@
                         com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}
                     </protocArtifact>
                     <pluginId>grpc-java</pluginId>
+                    <pluginParameter>@generated=omit</pluginParameter>
                     <pluginArtifact>
                         io.grpc:protoc-gen-grpc-java:${grpc.version}:exe:${os.detected.classifier}
                     </pluginArtifact>
-                    <outputDirectory>
-                        ${project.build.directory}/generated-sources/protobuf/java
-                    </outputDirectory>
+                    <protoSourceRoot>${project.basedir}/../proto</protoSourceRoot>
                 </configuration>
                 <executions>
                     <execution>

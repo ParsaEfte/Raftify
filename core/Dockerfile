@@ -1,16 +1,12 @@
-# ساده‌ترین حالت بدون stage دوم
-FROM golang:1.24.3
-
-WORKDIR /app
-
-COPY go.mod ./
-COPY go.sum ./
+FROM golang:1.24.3 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
 RUN go mod download
-
-COPY . .
-
-RUN go build -o core-app ./cmd
-
-EXPOSE 8080 50051 6000
-
-ENTRYPOINT ["./core-app"]
+COPY cmd ./cmd
+COPY wire ./wire
+RUN CGO_ENABLED=0 go build -trimpath -o /core ./cmd
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /core /core
+USER 65532:65532
+ENTRYPOINT ["/core"]

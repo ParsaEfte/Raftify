@@ -1,3 +1,7 @@
 /CoreBasedGoLang/.idea
 .idea/
 .DS_Store
+
+Node/target/
+.dev/
+core/raftify

@@ -1,0 +1,119 @@
+syntax = "proto3";
+package raftify.v1;
+option go_package = "CoreBasedGoLang/wire";
+option java_package = "raftify.wire";
+option java_multiple_files = true;
+
+service Consensus {
+  rpc RequestVote(Vote) returns (Reply);
+  rpc AppendEntries(Append) returns (Reply);
+  rpc InstallSnapshot(Install) returns (Reply);
+  rpc Submit(Request) returns (Outcome);
+  rpc Status(Empty) returns (Diagnostics);
+}
+message Empty {}
+message Vote {
+  int64 term = 1;
+  string candidate_id = 2;
+  int64 last_log_index = 3;
+  int64 last_log_term = 4;
+}
+message Reply {
+  int64 term = 1;
+  bool success = 2;
+  int64 next = 3;
+}
+message Append {
+  int64 term = 1;
+  string leader_id = 2;
+  int64 prev_log_index = 3;
+  int64 prev_log_term = 4;
+  repeated Entry entries = 5;
+  int64 leader_commit = 6;
+}
+message Entry {
+  int64 index = 1;
+  int64 term = 2;
+  Command command = 3;
+}
+enum Action {
+  NOOP = 0;
+  ENQUEUE = 1;
+  CLAIM = 2;
+  FENCE = 3;
+  RESULT = 4;
+  QUERY = 5;
+}
+enum Stage {
+  UNKNOWN = 0;
+  READY_FOR_DELIVERY = 1;
+  DELIVERY_CLAIMED = 2;
+  DELIVERED = 3;
+  RETRY_PENDING = 4;
+  FAILED = 5;
+}
+message Request {
+  Action action = 1;
+  string job_id = 2;
+  int64 token = 3;
+  Stage result = 4;
+  string correlation_id = 5;
+}
+message Command {
+  Request request = 1;
+  int64 time_ms = 2;
+}
+message Job {
+  string id = 1;
+  Stage stage = 2;
+  int64 token = 3;
+  int64 epoch = 4;
+  int64 due_ms = 5;
+  int32 attempts = 6;
+}
+enum Code {
+  UNAVAILABLE = 0;
+  COMMITTED = 1;
+  NOT_LEADER = 2;
+  EMPTY = 3;
+  REJECTED = 4;
+}
+message Outcome {
+  Code code = 1;
+  string leader = 2;
+  Job job = 3;
+  int64 term = 4;
+}
+message Snapshot {
+  int64 index = 1;
+  int64 term = 2;
+  string configuration = 3;
+  repeated Job jobs = 4;
+}
+message Install {
+  int64 term = 1;
+  string leader_id = 2;
+  Snapshot snapshot = 3;
+  bytes checksum = 4;
+}
+message Disk {
+  string id = 1;
+  string configuration = 2;
+  int64 term = 3;
+  string voted_for = 4;
+  Snapshot snapshot = 5;
+  repeated Entry log = 6;
+  int64 commit = 7;
+}
+message Diagnostics {
+  string id = 1;
+  string role = 2;
+  int64 term = 3;
+  string leader = 4;
+  int64 last = 5;
+  int64 commit = 6;
+  int64 applied = 7;
+  int64 snapshot = 8;
+  bytes state_hash = 9;
+  bool ready = 10;
+}

@@ -1,0 +1,21 @@
+[Unit]
+Description=Raftify API and SMTP executor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=raftify-core
+EnvironmentFile=/etc/raftify/core/service.env
+Environment=TLS_DIR=/etc/raftify/core/tls
+ExecStart=/opt/raftify/current/core
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

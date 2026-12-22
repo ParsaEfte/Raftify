@@ -1,0 +1,74 @@
+x-common: &common
+  CLUSTER_ID: raftdev
+  PEERS: n1=n1:7100,n2=n2:7100,n3=n3:7100
+  TLS_DIR: /tls
+x-voter: &voter
+  image: eclipse-temurin:17-jre-jammy
+  restart: on-failure:5
+  command: ["sh","-c","umask 077 && exec java -XX:ActiveProcessorCount=2 -Xmx192m -jar /node.jar"]
+  stop_grace_period: 20s
+x-env: &env
+  <<: *common
+  BOOTSTRAP: "true"
+  DATA_DIR: /data
+  METRICS_PORT: "7200"
+services:
+  n1:
+    <<: *voter
+    environment: {<<: *env, NODE_ID: n1}
+    volumes: ["./Node/target/service-node.jar:/node.jar:ro","./.dev/tls/n1:/tls:ro","n1:/data"]
+  n2:
+    <<: *voter
+    environment: {<<: *env, NODE_ID: n2}
+    volumes: ["./Node/target/service-node.jar:/node.jar:ro","./.dev/tls/n2:/tls:ro","n2:/data"]
+  n3:
+    <<: *voter
+    environment: {<<: *env, NODE_ID: n3}
+    volumes: ["./Node/target/service-node.jar:/node.jar:ro","./.dev/tls/n3:/tls:ro","n3:/data"]
+  db:
+    image: mysql:8.0.46
+    environment:
+      MYSQL_DATABASE: raftify
+      MYSQL_USER: raftify
+      MYSQL_PASSWORD_FILE: /run/sql-password
+      MYSQL_ROOT_PASSWORD_FILE: /run/root-password
+    volumes: ["db:/var/lib/mysql","./.dev/sql-password:/run/sql-password:ro","./.dev/root-password:/run/root-password:ro"]
+    healthcheck:
+      test: ["CMD","mysqladmin","ping","-h","127.0.0.1"]
+      interval: 3s
+      timeout: 2s
+      retries: 30
+  smtp:
+    image: python:3.12-slim
+    command: ["python","/sink.py"]
+    volumes: ["./deploy/mock-smtp.py:/sink.py:ro"]
+    user: "65534"
+  core:
+    image: eclipse-temurin:17-jre-jammy
+    command: ["/core"]
+    restart: on-failure:5
+    stop_grace_period: 20s
+    environment:
+      <<: *common
+      DEVELOPMENT: "true"
+      HTTP_ADDR: ":8080"
+      SMTP_ADDR: smtp:1025
+      SMTP_FROM: raftify@example.org
+      MOCK_SMTP: "true"
+      KEY_FILE: /run/keys
+      KEY_VERSION: v1
+      TOKEN_FILE: /run/token
+      DSN_FILE: /run/dsn
+    volumes: ["./.dev/core:/core:ro","./.dev/tls/core:/tls:ro","./.dev/keys:/run/keys:ro","./.dev/token:/run/token:ro","./.dev/dsn:/run/dsn:ro"]
+    ports: ["127.0.0.1:${RAFT_PORT:-8080}:8080"]
+    depends_on:
+      db: {condition: service_healthy}
+      smtp: {condition: service_started}
+      n1: {condition: service_started}
+      n2: {condition: service_started}
+      n3: {condition: service_started}
+volumes:
+  db:
+  n1:
+  n2:
+  n3:
