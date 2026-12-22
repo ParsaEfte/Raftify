@@ -355,4 +355,17 @@ final class Raft {
             .setLast(last()).setCommit(disk.getCommit()).setApplied(jobs.applied).setSnapshot(base())
             .setStateHash(Store.digest(image())).setReady(!leader.isEmpty() && termAt(disk.getCommit())==term()).build();
     }
+    synchronized String metrics() {
+        var s=status();
+        long pending=jobs.rows.values().stream().filter(j->j.getStage()!=Stage.DELIVERED && j.getStage()!=Stage.FAILED).count();
+        var out=new StringBuilder("raft_identity{id=\""+id+"\",role=\""+role+"\",leader=\""+leader+"\"} 1\n");
+        out.append("raft_term ").append(term()).append("\nraft_last_index ").append(last())
+            .append("\nraft_commit_index ").append(s.getCommit()).append("\nraft_applied ").append(jobs.applied)
+            .append("\nraft_elections_total ").append(elections).append("\nraft_leadership_acquisitions_total ").append(wins)
+            .append("\nraft_append_failures_total ").append(appendFailures).append("\nraft_snapshots_total ").append(snapshots)
+            .append("\nraft_pending_jobs ").append(pending).append("\n");
+        if(role==Role.LEADER) for(String peer:voters)
+            out.append("raft_replication_lag{peer=\"").append(peer).append("\"} ").append(last()-match.getOrDefault(peer,0L)).append("\n");
+        return out.toString();
+    }
 }
