@@ -23,6 +23,11 @@
 
 
     <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- gRPC Core -->
         <dependency>
             <groupId>io.grpc</groupId>
@@ -95,12 +100,11 @@
                         com.google.protobuf:protoc:${protobuf.version}:exe:${os.detected.classifier}
                     </protocArtifact>
                     <pluginId>grpc-java</pluginId>
+                    <pluginParameter>@generated=omit</pluginParameter>
                     <pluginArtifact>
                         io.grpc:protoc-gen-grpc-java:${grpc.version}:exe:${os.detected.classifier}
                     </pluginArtifact>
-                    <outputDirectory>
-                        ${project.build.directory}/generated-sources/protobuf/java
-                    </outputDirectory>
+                    <protoSourceRoot>${project.basedir}/../proto</protoSourceRoot>
                 </configuration>
                 <executions>
                     <execution>
