@@ -21,7 +21,7 @@ final class Raft {
     private Disk.Builder disk;
     private Role role = Role.FOLLOWER;
     private String leader = "";
-    private long elections, wins, appendFailures;
+    private long elections, wins, appendFailures, snapshots;
     private final Jobs jobs = new Jobs();
 
     Raft(String id, String cluster, Set<String> voters, Store store, boolean bootstrap,
@@ -36,7 +36,10 @@ final class Raft {
         this.ticks = ticks;
         this.random = random;
         disk = store.load(id, configuration, bootstrap).toBuilder();
-        applyCommitted();
+        if (disk.getCommit()<base() || disk.getCommit()>last() || termAt(last())>term()
+                || disk.hasSnapshot() && !validSnapshot(disk.getSnapshot(),term()))
+            throw new IOException("invalid saved prefix");
+        restore();
         resetTimer();
     }
 
@@ -138,6 +141,67 @@ final class Raft {
         if (role == Role.CANDIDATE && vote.getTerm() == term() && r.getTerm() == term()
                 && r.getSuccess() && votes.add(peer)) checkElection();
     }
+    private Snapshot image() {
+        return Snapshot.newBuilder().setIndex(jobs.applied).setTerm(termAt(jobs.applied))
+            .setConfiguration(configuration).addAllJobs(jobs.rows.values()).build();
+    }
+
+    private void restore() {
+        jobs.rows.clear();
+        jobs.applied=base();
+        for (Job job:disk.getSnapshot().getJobsList()) jobs.rows.put(job.getId(),job);
+        applyCommitted();
+    }
+
+    private void checkpoint(Snapshot snapshot) {
+        long n=snapshot.getIndex();
+        List<Entry> suffix=List.of();
+        if (n<=last() && termAt(n)==snapshot.getTerm())
+            suffix=List.copyOf(disk.getLogList().subList(Math.toIntExact(n-base()),disk.getLogCount()));
+        disk.setSnapshot(snapshot).clearLog().addAllLog(suffix).setCommit(n);
+        // The old prefix stays durable until the entire replacement reaches disk.
+        persist();
+        snapshots++;
+    }
+
+    private boolean validSnapshot(Snapshot s, long epoch) {
+        if (s.getIndex()<=0 || s.getTerm()<=0 || s.getTerm()>epoch
+                || !configuration.equals(s.getConfiguration())) return false;
+        String previous="";
+        for (Job j:s.getJobsList()) {
+            if (!j.getId().matches("[0-9a-f]{32}") || previous.compareTo(j.getId())>=0
+                    || j.getStage()==Stage.UNKNOWN || j.getStage()==Stage.UNRECOGNIZED
+                    || j.getDueMs()<0 || j.getToken()<0 || j.getToken()>s.getIndex()
+                    || j.getEpoch()<0 || j.getEpoch()>s.getTerm() || j.getAttempts()<0
+                    || j.getAttempts()>1000 || (j.getStage()==Stage.READY_FOR_DELIVERY
+                      ? j.getToken()!=0 || j.getEpoch()!=0 || j.getAttempts()!=0
+                      : j.getToken()==0 || j.getEpoch()==0 || j.getAttempts()==0)) return false;
+            previous=j.getId();
+        }
+        return true;
+    }
+
+    synchronized Install snapshotFor(String peer) {
+        healthy();
+        if (role!=Role.LEADER || !peer(peer) || next.get(peer)>base()) return null;
+        var snapshot=disk.getSnapshot();
+        return Install.newBuilder().setTerm(term()).setLeaderId(id).setSnapshot(snapshot)
+            .setChecksum(Store.digest(snapshot)).build();
+    }
+
+    synchronized Reply install(Install msg) {
+        healthy();
+        Snapshot s=msg.getSnapshot();
+        if (!validSnapshot(s,msg.getTerm()) || !Store.digest(s).equals(msg.getChecksum()))
+            throw new IllegalArgumentException("invalid snapshot");
+        if (!acceptLeader(msg.getTerm(),msg.getLeaderId())) return reply(false,0);
+        if (s.getIndex()>disk.getCommit()) {
+            checkpoint(s);
+            restore();
+        }
+        return reply(true,s.getIndex()+1);
+    }
+
     private void applyCommitted() {
         while (jobs.applied < disk.getCommit()) jobs.apply(entry(jobs.applied+1));
         if (Thread.holdsLock(this)) notifyAll();
@@ -147,6 +211,7 @@ final class Raft {
         disk.setCommit(index);
         persist();
         applyCommitted();
+        if (index-base()>=32) checkpoint(image());
     }
 
     private void advance() {
@@ -169,6 +234,7 @@ final class Raft {
         healthy();
         if (role!=Role.LEADER || !peer(peer)) return null;
         long start = next.get(peer);
+        if (start<=base()) return null;
         var msg = Append.newBuilder().setLeaderId(id).setTerm(term()).setLeaderCommit(disk.getCommit())
             .setPrevLogIndex(start-1).setPrevLogTerm(termAt(start-1));
         for (long i=start; i<=Math.min(last(),start+63); i++) msg.addEntries(entry(i));
@@ -250,6 +316,8 @@ final class Raft {
         healthy();
         Request r=input;
         if (role!=Role.LEADER) return outcome(Code.NOT_LEADER,null);
+        if (input.getAction()==Action.ENQUEUE && jobs.rows.size()+last()-disk.getCommit()>=100000
+                && !jobs.rows.containsKey(input.getJobId())) return outcome(Code.UNAVAILABLE,null);
         if (last()-disk.getCommit()>=128 || termAt(disk.getCommit())!=term())
             return outcome(Code.UNAVAILABLE,null);
         if (r.getAction()==Action.CLAIM) {
@@ -285,6 +353,6 @@ final class Raft {
         healthy();
         return Diagnostics.newBuilder().setId(id).setRole(role.name()).setTerm(term()).setLeader(leader)
             .setLast(last()).setCommit(disk.getCommit()).setApplied(jobs.applied).setSnapshot(base())
-            .setReady(!leader.isEmpty() && termAt(disk.getCommit())==term()).build();
+            .setStateHash(Store.digest(image())).setReady(!leader.isEmpty() && termAt(disk.getCommit())==term()).build();
     }
 }
