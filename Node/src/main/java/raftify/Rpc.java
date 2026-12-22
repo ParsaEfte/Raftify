@@ -2,9 +2,11 @@ package raftify;
 
 import io.grpc.*;
 import io.grpc.stub.StreamObserver;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.LongAdder;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import raftify.wire.*;
 
@@ -24,23 +26,32 @@ final class Rpc extends ConsensusGrpc.ConsensusImplBase implements ServerInterce
   @Override
   public <I, O> ServerCall.Listener<I> interceptCall(
       ServerCall<I, O> call, Metadata headers, ServerCallHandler<I, O> next) {
-    try {
-      SSLSession ssl = call.getAttributes().get(Grpc.TRANSPORT_ATTR_SSL_SESSION);
-      var cert = (X509Certificate) ssl.getPeerCertificates()[0];
-      cert.checkValidity();
-      var names = cert.getSubjectAlternativeNames();
-      var name = names.iterator().next();
-      String id = (String) name.get(1);
-      if (names.size() == 1
-          && name.get(0).equals(2)
-          && raft.configuration.equals(headers.get(CONFIG))
-          && (raft.voters.contains(id) || "core".equals(id)))
-        return Contexts.interceptCall(Context.current().withValue(CALLER, id), call, headers, next);
-    } catch (Exception ignored) {
-      /* fail closed */
+    String id = identity(call.getAttributes().get(Grpc.TRANSPORT_ATTR_SSL_SESSION));
+    if (id != null
+        && raft.configuration.equals(headers.get(CONFIG))
+        && (raft.voters.contains(id) || "core".equals(id))) {
+      return Contexts.interceptCall(Context.current().withValue(CALLER, id), call, headers, next);
     }
     call.close(Status.PERMISSION_DENIED, new Metadata());
     return new ServerCall.Listener<>() {};
+  }
+
+  private static String identity(SSLSession ssl) {
+    if (ssl == null) return null;
+    try {
+      var chain = ssl.getPeerCertificates();
+      if (chain.length == 0 || !(chain[0] instanceof X509Certificate cert)) return null;
+      cert.checkValidity();
+      var names = cert.getSubjectAlternativeNames();
+      if (names == null || names.size() != 1) return null;
+      var name = names.iterator().next();
+      if (name.size() == 2
+          && Integer.valueOf(2).equals(name.get(0))
+          && name.get(1) instanceof String id) return id;
+    } catch (CertificateException | SSLPeerUnverifiedException ignored) {
+      // A missing or expired leaf never establishes an RPC identity.
+    }
+    return null;
   }
 
   private <T> void answer(String expected, StreamObserver<T> out, Callable<T> action) {

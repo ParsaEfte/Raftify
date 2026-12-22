@@ -2,30 +2,24 @@ package raftify;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.nio.file.Path;
 import java.util.*;
 import org.junit.jupiter.api.*;
-import org.junit.jupiter.api.io.TempDir;
 import raftify.wire.*;
 
 class SimulationTest {
-  @TempDir Path dir;
+
   long clock;
 
-  static class Memory extends Store {
+  static class Memory implements Storage {
     Disk state;
 
-    Memory(Path dir) throws Exception {
-      super(dir);
-    }
-
     @Override
-    void save(Disk image) {
+    public void save(Disk image) {
       state = image;
     }
 
     @Override
-    Disk load(String id, String config, boolean bootstrap) {
+    public Disk load(String id, String config, boolean bootstrap) {
       if (state == null) save(Disk.newBuilder().setId(id).setConfiguration(config).build());
       return state;
     }
@@ -49,7 +43,7 @@ class SimulationTest {
     String trace = "";
     try {
       for (String id : peers) {
-        var store = new Memory(dir.resolve(id));
+        var store = new Memory();
         stores.put(id, store);
         nodes.put(id, new Raft(id, "test", Set.copyOf(peers), store, true, () -> clock, rng));
       }
@@ -134,8 +128,6 @@ class SimulationTest {
       assertTrue(committed.size() > 10);
     } catch (Throwable e) {
       throw new AssertionError(trace, e);
-    } finally {
-      for (var s : stores.values()) s.close();
     }
   }
 }

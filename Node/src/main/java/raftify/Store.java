@@ -13,18 +13,33 @@ import java.util.Arrays;
 import raftify.wire.Disk;
 
 // One writer, one atomic image. A failed publication is fatal to the running voter.
-class Store implements AutoCloseable {
+final class Store implements Storage, AutoCloseable {
+  interface BeforePublish {
+    void check(Disk disk) throws IOException;
+  }
+
+  private final BeforePublish beforePublish;
   private final Path dir, file;
   private final FileChannel lock;
 
   Store(Path dir) throws IOException {
+    this(dir, state -> {});
+  }
+
+  Store(Path dir, BeforePublish beforePublish) throws IOException {
+    this.beforePublish = beforePublish;
     this.dir = dir;
     file = dir.resolve("state");
+    lock = acquire(dir);
+  }
+
+  private static FileChannel acquire(Path dir) throws IOException {
     Files.createDirectories(dir);
-    lock = FileChannel.open(dir.resolve("lock"), CREATE, WRITE);
+    FileChannel lock = FileChannel.open(dir.resolve("lock"), CREATE, WRITE);
     try {
       if (lock.tryLock() == null) throw new IOException("directory in use");
-    } catch (Exception e) {
+      return lock;
+    } catch (IOException | RuntimeException e) {
       lock.close();
       throw e;
     }
@@ -38,7 +53,7 @@ class Store implements AutoCloseable {
     }
   }
 
-  Disk load(String id, String configuration, boolean bootstrap) throws IOException {
+  public Disk load(String id, String configuration, boolean bootstrap) throws IOException {
     if (Files.notExists(file) && bootstrap && Files.notExists(dir.resolve("initialized"))) {
       save(Disk.newBuilder().setId(id).setConfiguration(configuration).build());
     }
@@ -56,18 +71,19 @@ class Store implements AutoCloseable {
     return disk;
   }
 
-  void save(Disk state) throws IOException {
+  public void save(Disk state) throws IOException {
     Path tmp = dir.resolve("state.tmp");
     try (FileChannel out = FileChannel.open(tmp, CREATE, TRUNCATE_EXISTING, WRITE)) {
       ByteBuffer data = ByteBuffer.wrap(digest(state).concat(state.toByteString()).toByteArray());
       while (data.hasRemaining()) out.write(data);
       out.force(true);
     }
+    beforePublish.check(state);
     publish(tmp);
     syncDirectory();
   }
 
-  void publish(Path tmp) throws IOException {
+  private void publish(Path tmp) throws IOException {
     Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
   }
 

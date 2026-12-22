@@ -16,13 +16,11 @@ class FailureTest {
   @Test
   void failedVoteMustNotEscape() throws Exception {
     try (var disk =
-        new Store(dir) {
-          @Override
-          void save(Disk state) throws IOException {
-            if (!state.getVotedFor().isEmpty()) throw new IOException("ENOSPC");
-            super.save(state);
-          }
-        }) {
+        new Store(
+            dir,
+            state -> {
+              if (!state.getVotedFor().isEmpty()) throw new IOException("ENOSPC");
+            })) {
       var a = new Raft("a", "test", Set.of("a", "b"), disk, true, () -> now, new Random(9));
       var vote = Vote.newBuilder().setCandidateId("b").setTerm(12).build();
       assertThrows(IllegalStateException.class, () -> a.requestVote(vote));

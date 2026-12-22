@@ -16,7 +16,7 @@ final class Raft {
   final String id, configuration;
   final Set<String> voters;
   final int quorum;
-  private final Store store;
+  private final Storage store;
   private final LongSupplier ticks;
   private final Random random;
   private final Set<String> votes = new HashSet<>();
@@ -34,7 +34,7 @@ final class Raft {
       String id,
       String cluster,
       Set<String> voters,
-      Store store,
+      Storage store,
       boolean bootstrap,
       LongSupplier ticks,
       Random random)

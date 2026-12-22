@@ -42,17 +42,11 @@ class SnapshotTest {
       assertEquals(32, msg.getSnapshot().getIndex());
       var dir = path.resolve("c");
       try (var z =
-          new Store(dir) {
-            @Override
-            void publish(Path p) throws IOException {
-              if (Files.exists(dir.resolve("initialized"))
-                  && Disk.parseFrom(
-                          java.util.Arrays.copyOfRange(
-                              Files.readAllBytes(p), 32, (int) Files.size(p)))
-                      .hasSnapshot()) throw new IOException("ENOSPC");
-              super.publish(p);
-            }
-          }) {
+          new Store(
+              dir,
+              state -> {
+                if (state.hasSnapshot()) throw new IOException("ENOSPC");
+              })) {
         var c = start(z, "c");
         assertThrows(
             IllegalArgumentException.class,
