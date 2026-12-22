@@ -22,6 +22,7 @@ final class Raft {
   private final Set<String> votes = new HashSet<>();
   private final Map<String, Long> next = new HashMap<>(), match = new HashMap<>();
   private long deadline;
+  private final Map<String, Long> contact = new HashMap<>();
   private boolean failed;
   private Disk.Builder disk;
   private Role role = Role.FOLLOWER;
@@ -148,6 +149,7 @@ final class Raft {
     leader = id;
     next.clear();
     match.clear();
+    contact.clear();
     for (String peer : voters) next.put(peer, last() + 1);
     propose(Command.getDefaultInstance());
   }
@@ -330,6 +332,7 @@ final class Raft {
     if (r.getTerm() > term()) follow(r.getTerm(), "");
     if (role != Role.LEADER || sentTerm != term() || r.getTerm() != term()) return;
     if (r.getSuccess()) {
+      contact.put(peer, ticks.getAsLong());
       match.merge(peer, end, Math::max);
       next.merge(peer, end + 1, Math::max);
       advance();
@@ -448,6 +451,14 @@ final class Raft {
     return outcome(success ? Code.COMMITTED : Code.REJECTED, job);
   }
 
+  // Diagnostic freshness only. Every authoritative read/write still requires a committed entry.
+  private boolean recentLeader() {
+    if (leader.isEmpty() || termAt(disk.getCommit()) != term()) return false;
+    long now = ticks.getAsLong();
+    if (role != Role.LEADER) return now < deadline;
+    return 1 + contact.values().stream().filter(t -> now - t < 850).count() >= quorum;
+  }
+
   synchronized Diagnostics status() {
     healthy();
     return Diagnostics.newBuilder()
@@ -460,7 +471,7 @@ final class Raft {
         .setApplied(jobs.applied)
         .setSnapshot(base())
         .setStateHash(Store.digest(image()))
-        .setReady(!leader.isEmpty() && termAt(disk.getCommit()) == term())
+        .setReady(recentLeader())
         .build();
   }
 

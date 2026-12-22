@@ -64,6 +64,9 @@ func (m mailer) send(ctx context.Context, id string, msg message, authorize func
 			}
 		}
 	}
+	if !authorize() {
+		return unavailable
+	}
 	if e = c.Mail(m.from); e != nil {
 		return e
 	}

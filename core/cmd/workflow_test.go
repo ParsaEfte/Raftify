@@ -3,6 +3,7 @@
 package main
 
 import (
+	pb "CoreBasedGoLang/wire"
 	"bytes"
 	"database/sql"
 	"encoding/base64"
@@ -156,10 +157,34 @@ func TestWorkflow(t *testing.T) {
 		r.start(id)
 	}
 	r.converge()
+	// Simulate a worker crash after a committed claim, then lose its leader.
+	r.write(pending.JobID)
+	claim, e := r.c.submit(t.Context(), &pb.Request{Action: pb.Action_CLAIM})
+	if e != nil || claim.Code != pb.Code_COMMITTED || claim.Job.Id != pending.JobID {
+		t.Fatal("claim failed", e)
+	}
+	old := r.leader("")
+	r.kill(old)
+	r.leader(old)
+	rejected, e := r.c.submit(t.Context(), &pb.Request{Action: pb.Action_FENCE, JobId: pending.JobID, Token: claim.Job.Token})
+	if e != nil || rejected.Code != pb.Code_REJECTED {
+		t.Fatal("stale epoch", e)
+	}
+	r.start(old)
+	r.converge()
 	box.code.Store(250)
 	start()
+	until(t, func() bool {
+		var submitted bool
+		return db.QueryRow("SELECT submitted FROM raftify_jobs WHERE id=?", pending.JobID).Scan(&submitted) == nil && submitted
+	})
+	select {
+	case <-box.accepted:
+	case <-time.After(65 * time.Second):
+		t.Fatal("lost claim after leader crash")
+	}
 	waitStage(pending.JobID, "DELIVERED")
-	if len(box.accepted) != 1 {
+	if len(box.accepted) != 0 {
 		t.Fatal("reconciliation")
 	}
 	if e := core.Process.Signal(syscall.SIGTERM); e != nil {

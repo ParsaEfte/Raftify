@@ -148,9 +148,10 @@ public class Node {
               body = "offline";
             }
             x.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
-            x.sendResponseHeaders(code, body.length());
+            byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            x.sendResponseHeaders(code, bytes.length);
             try (var out = x.getResponseBody()) {
-              out.write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+              out.write(bytes);
             }
           });
       diagnostics.start();
