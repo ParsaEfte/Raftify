@@ -5,14 +5,21 @@
 #include <cppconn/exception.h>
 #include <cppconn/prepared_statement.h>
 #include <string>
+#include <cstdlib>
+#include <stdexcept>
 
 class Database {
 private:
     sql::Driver* driver;
     sql::Connection* con;
-    const std::string server = "tcp://127.0.0.1:3306";
-    const std::string username = "root";
-    const std::string password = "P@ssw0rd!2023";
+    static std::string required(const char* name) {
+        const char* value = std::getenv(name);
+        if (!value || !*value) throw std::runtime_error("Legacy database configuration missing");
+        return value;
+    }
+    const std::string server = required("LEGACY_DB_SERVER");
+    const std::string username = required("LEGACY_DB_USER");
+    const std::string password = required("LEGACY_DB_PASSWORD");
     const std::string database = "SecureDB";
     const std::string publicKey = "PublicDB";
 
