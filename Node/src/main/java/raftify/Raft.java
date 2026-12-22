@@ -21,7 +21,8 @@ final class Raft {
     private Disk.Builder disk;
     private Role role = Role.FOLLOWER;
     private String leader = "";
-    private long elections, wins;
+    private long elections, wins, appendFailures;
+    private final Jobs jobs = new Jobs();
 
     Raft(String id, String cluster, Set<String> voters, Store store, boolean bootstrap,
          LongSupplier ticks, Random random) throws IOException {
@@ -35,6 +36,7 @@ final class Raft {
         this.ticks = ticks;
         this.random = random;
         disk = store.load(id, configuration, bootstrap).toBuilder();
+        applyCommitted();
         resetTimer();
     }
 
@@ -101,6 +103,7 @@ final class Raft {
         next.clear();
         match.clear();
         for (String peer : voters) next.put(peer, last()+1);
+        propose(Command.getDefaultInstance());
     }
 
     private Reply reply(boolean success, long hint) {
@@ -134,5 +137,154 @@ final class Raft {
         if (r.getTerm() > term()) follow(r.getTerm(), "");
         if (role == Role.CANDIDATE && vote.getTerm() == term() && r.getTerm() == term()
                 && r.getSuccess() && votes.add(peer)) checkElection();
+    }
+    private void applyCommitted() {
+        while (jobs.applied < disk.getCommit()) jobs.apply(entry(jobs.applied+1));
+        if (Thread.holdsLock(this)) notifyAll();
+    }
+
+    private void commit(long index) {
+        disk.setCommit(index);
+        persist();
+        applyCommitted();
+    }
+
+    private void advance() {
+        // Older terms become committed only through a current-term prefix.
+        long n = voters.stream().mapToLong(p -> match.getOrDefault(p,0L))
+            .sorted().skip(voters.size()-quorum).findFirst().orElseThrow();
+        if (n > disk.getCommit() && termAt(n)==term()) commit(n);
+    }
+
+    private long propose(Command command) {
+        long index = last()+1;
+        disk.addLog(Entry.newBuilder().setIndex(index).setTerm(term()).setCommand(command));
+        persist();
+        match.put(id,index);
+        advance();
+        return index;
+    }
+
+    synchronized Append replication(String peer) {
+        healthy();
+        if (role!=Role.LEADER || !peer(peer)) return null;
+        long start = next.get(peer);
+        var msg = Append.newBuilder().setLeaderId(id).setTerm(term()).setLeaderCommit(disk.getCommit())
+            .setPrevLogIndex(start-1).setPrevLogTerm(termAt(start-1));
+        for (long i=start; i<=Math.min(last(),start+63); i++) msg.addEntries(entry(i));
+        return msg.build();
+    }
+
+    synchronized void replicated(String peer, long sentTerm, long prev, long end, Reply r) {
+        healthy();
+        if (!peer(peer)) return;
+        if (r.getTerm()>term()) follow(r.getTerm(),"");
+        if (role!=Role.LEADER || sentTerm!=term() || r.getTerm()!=term()) return;
+        if (r.getSuccess()) {
+            match.merge(peer,end,Math::max);
+            next.merge(peer,end+1,Math::max);
+            advance();
+        } else if (next.get(peer)==prev+1) {
+            appendFailures++;
+            long hint=r.getNext()>0 ? Math.min(prev,r.getNext()) : prev;
+            next.put(peer,Math.max(match.getOrDefault(peer,0L)+1,hint));
+        }
+    }
+
+    private boolean acceptLeader(long t, String name) {
+        if (t<=0 || !peer(name)) throw new IllegalArgumentException("leader");
+        if (t<term()) return false;
+        follow(t,name);
+        resetTimer();
+        return true;
+    }
+
+    synchronized Reply append(Append msg) {
+        healthy();
+        long prev=msg.getPrevLogIndex();
+        if (prev<0 || msg.getPrevLogTerm()<0 || msg.getLeaderCommit()<0 || msg.getEntriesCount()>64
+            || msg.getPrevLogTerm()>msg.getTerm() || (prev==0)!=(msg.getPrevLogTerm()==0))
+            throw new IllegalArgumentException("append");
+        long end=prev, before=msg.getPrevLogTerm();
+        for (Entry e:msg.getEntriesList()) {
+            var c=e.getCommand();
+            if (e.getIndex()!=++end || end<=0 || e.getTerm()<before || e.getTerm()<=0
+                || e.getTerm()>msg.getTerm() || !e.hasCommand()
+                || (!c.equals(Command.getDefaultInstance()) && (!Jobs.valid(c.getRequest())
+                    || c.getTimeMs()<0 || c.getTimeMs()>Long.MAX_VALUE-60000)))
+                throw new IllegalArgumentException("invalid entry");
+            before=e.getTerm();
+        }
+        if (!acceptLeader(msg.getTerm(),msg.getLeaderId())) return reply(false,0);
+        if (prev<base() || prev>last()) return reply(false,last()+1);
+        if (termAt(prev)!=msg.getPrevLogTerm()) {
+            long first=prev;
+            while (first>base()+1 && termAt(first-1)==termAt(prev)) first--;
+            return reply(false,first);
+        }
+        boolean dirty=false;
+        for (Entry e:msg.getEntriesList()) {
+            long i=e.getIndex();
+            if (i<=last()) {
+                if (entry(i).equals(e)) continue;
+                if (i<=disk.getCommit() || termAt(i)==e.getTerm()) return reply(false,0);
+                while (last()>=i) disk.removeLog(disk.getLogCount()-1);
+            }
+            disk.addLog(e);
+            dirty=true;
+        }
+        // A delayed shorter batch proves nothing about a longer local suffix.
+        long n=Math.min(msg.getLeaderCommit(),end);
+        if (n>disk.getCommit()) commit(n);
+        else if (dirty) persist();
+        return reply(true,end+1);
+    }
+
+    private Outcome outcome(Code code, Job job) {
+        var answer=Outcome.newBuilder().setCode(code).setLeader(leader).setTerm(term());
+        if (job!=null) answer.setJob(job);
+        return answer.build();
+    }
+
+    synchronized Outcome submit(Request input, long now, long waitMs) throws InterruptedException {
+        healthy();
+        Request r=input;
+        if (role!=Role.LEADER) return outcome(Code.NOT_LEADER,null);
+        if (last()-disk.getCommit()>=128 || termAt(disk.getCommit())!=term())
+            return outcome(Code.UNAVAILABLE,null);
+        if (r.getAction()==Action.CLAIM) {
+            if (!r.getJobId().isEmpty() || r.getToken()!=0) throw new IllegalArgumentException("claim");
+            var due=jobs.rows.values().stream().filter(j->Jobs.due(j,now)).findFirst();
+            if (due.isEmpty()) return outcome(Code.EMPTY,null);
+            r=r.toBuilder().setJobId(due.get().getId()).setToken(due.get().getToken()).build();
+        }
+        if (!Jobs.valid(r)) throw new IllegalArgumentException("command");
+        long epoch=term();
+        long index=propose(Command.newBuilder().setRequest(r).setTimeMs(now).build());
+        long deadline=System.nanoTime()+waitMs*1000000;
+        while (role==Role.LEADER && term()==epoch && disk.getCommit()<index) {
+            long left=deadline-System.nanoTime();
+            if(left<=0) return outcome(Code.UNAVAILABLE,null);
+            java.util.concurrent.TimeUnit.NANOSECONDS.timedWait(this,left);
+        }
+        healthy();
+        if (role!=Role.LEADER || term()!=epoch) return outcome(Code.NOT_LEADER,null);
+        Job job=jobs.rows.get(r.getJobId());
+        boolean success=job!=null && switch(r.getAction()) {
+            case CLAIM -> job.getToken()==index && job.getStage()==Stage.DELIVERY_CLAIMED;
+            case FENCE -> Jobs.owns(job,r,epoch) && job.getDueMs()>now;
+            case RESULT -> job.getToken()==r.getToken() && job.getEpoch()==epoch &&
+                (job.getStage()==r.getResult() || (job.getStage()==Stage.FAILED
+                    && r.getResult()==Stage.RETRY_PENDING && job.getAttempts()>=6));
+            default -> true;
+        };
+        return outcome(success?Code.COMMITTED:Code.REJECTED,job);
+    }
+
+    synchronized Diagnostics status() {
+        healthy();
+        return Diagnostics.newBuilder().setId(id).setRole(role.name()).setTerm(term()).setLeader(leader)
+            .setLast(last()).setCommit(disk.getCommit()).setApplied(jobs.applied).setSnapshot(base())
+            .setReady(!leader.isEmpty() && termAt(disk.getCommit())==term()).build();
     }
 }
